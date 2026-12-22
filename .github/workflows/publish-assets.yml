@@ -1,0 +1,31 @@
+name: publish-assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload assets to"
+        required: true
+        default: "v1.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release-assets
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          ls -l dist/
+          gh release upload "$TAG" \
+            dist/12-LiangYiJia-*.dmg \
+            dist/LiangYiJia-1.2.0-win-arm64.zip \
+            dist/LiangYiJia-1.2.0-win-x64.zip \
+            --clobber --repo "${{ github.repository }}"
