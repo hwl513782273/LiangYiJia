@@ -24,8 +24,9 @@ jobs:
           python3 - <<'PY'
           import json, os, hashlib
           m = json.load(open('manifest.json'))
+          files = m.get('files', m)
           os.makedirs('dist', exist_ok=True)
-          for name, info in m['files'].items():
+          for name, info in files.items():
               out = bytearray()
               for c in info['chunks']:
                   with open(os.path.join('chunks', c), 'rb') as f:
