@@ -29,6 +29,25 @@ let lastActive = performance.now();
 let lastCursor = { x: -1, y: -1 };   // 最后一次已知的指针位置（窗口内 CSS 坐标）
 const HIDE_AFTER = 3200;   // 毫秒：最后一次交互后多久收回
 
+// 顶部唤醒条带：和 macOS 版同一个规矩 —— 屏幕顶部中间三分之一、很薄的一条。
+// 之前用的是「带子高度 + 24」（≈234px、整屏宽），指针只要划过上半屏就会把线叫出来，
+// 太容易误触。现在要停在中间那条 44px 的窄带里 0.25 秒才放下（快速路过不触发）。
+const WAKE_BAND_H = 44;     // CSS 像素，从屏幕最上沿往下量
+const WAKE_DELAY = 250;     // 毫秒，和 macOS 版的 revealDelay 一致
+let wakeSince = 0;          // 指针进入唤醒条带的时刻（0 = 不在里面）
+let wakeHeld = false;       // 用快捷键刚收起时：指针还停在条带里也不算，离开后恢复
+
+/** 指针是不是在「顶部中间三分之一」这条唤醒窄带里。 */
+function inWakeBand(x, y) {
+  const w = window.innerWidth;
+  return y >= 0 && y <= WAKE_BAND_H && x >= w / 3 && x <= (w * 2) / 3;
+}
+
+/** 线已经放下时，保持它不收的区域：从屏幕顶到带子底边（和 macOS 版一致）。 */
+function inKeepZone(y) {
+  return y >= 0 && y <= line.layout.panelHeight + 24;
+}
+
 /** 把线放下来，并重置「多久没理我」的计时。 */
 function showLine() {
   revealTarget = 1;
@@ -181,8 +200,15 @@ function frame(now) {
 
   line.tick(dt);
 
-  // 指针停在热区里就一直放着（事件只在移动时来，所以每帧看一次记住的位置）
-  if (lastCursor.y >= 0 && lastCursor.y <= line.layout.panelHeight + 24) showLine();
+  // 保持 / 唤醒线：
+  // 已经放下 → 指针还在带子区域（从屏幕顶到带子底边）就续命，不自动收回；
+  // 收着 → 指针在顶部唤醒窄带里停够 0.25 秒才放下（快速路过不触发）。
+  if (revealTarget > 0.5) {
+    if (inKeepZone(lastCursor.y)) showLine();
+  } else if (wakeSince && !wakeHeld && performance.now() - wakeSince >= WAKE_DELAY) {
+    wakeSince = 0;
+    showLine();
+  }
 
   // 只有复制时显示：hover 或最近有过交互就不收
   if (!alwaysShown && revealTarget === 1 && hoverId == null && performance.now() - lastActive > HIDE_AFTER) {
@@ -407,8 +433,13 @@ if (isNative) {
       tauriInvoke('js_log', { msg: `first cursor ${x.toFixed(0)},${y.toFixed(0)}` }).catch(() => {});
     }
     lastCursor = { x, y };
-    // 指针贴到屏幕顶部就把线叫出来（macOS 版的 hot zone 同一套逻辑）
-    if (y <= line.layout.panelHeight + 24) showLine();
+    // 指针进入/离开顶部唤醒窄带时记时刻；不在带里就清掉（要重新停够 0.25 秒才唤醒）
+    if (inWakeBand(x, y)) {
+      if (!wakeSince) wakeSince = performance.now();
+    } else {
+      wakeSince = 0;
+      wakeHeld = false;   // 指针离开条带后，快捷键的抑制解除
+    }
     applyHover(x, y);
   }).catch((err) => tauriInvoke('js_log', { msg: 'listen cursor failed: ' + err }));
 
@@ -423,6 +454,31 @@ if (isNative) {
     alwaysShown = !!e.payload;
     if (alwaysShown) showLine();
     else lastActive = 0;
+  });
+
+  // 卡片尺寸（小 / 中 / 大）：托盘或设置窗口里改了以后通知这边重算版式
+  listen('size-changed', (e) => {
+    const s = String(e.payload || '');
+    if (!['small', 'medium', 'large'].includes(s)) return;
+    line.size = s;
+    resize();
+  });
+
+  // 设置窗口点了「清空线上的全部」
+  listen('clear-all', () => {
+    for (const it of [...line.items]) line.drop(it.id);
+  });
+
+  // 全局快捷键 Ctrl+Alt+T：显示 / 隐藏线
+  listen('toggle-line', () => {
+    if (revealTarget > 0.5) {
+      revealTarget = 0;
+      wakeSince = 0;
+      wakeHeld = true;    // 指针还停在唤醒条里也不算数，离开后才恢复
+    } else {
+      wakeHeld = false;
+      showLine();
+    }
   });
 
   // 右键点卡片 = 钉住 / 取消钉住（对应 macOS 版的右键菜单）。
@@ -526,7 +582,10 @@ if (settle > 0) line.advance(settle);
 // 原生模式：读一次「一直显示」状态决定初始是否放下线。
 // 默认关闭 = 只有复制的时候才显示，启动时线是收着的（和 macOS 版一致）。
 if (isNative) {
-  // 保留张数：读到就用上（必须在 resize 之后再设，否则 maxItems 会被重算覆盖）
+  // 卡片尺寸必须先读到：applyKeep 里的 resize 会按当前 size 重算版式
+  const sz = await tauriInvoke('size_mode').catch(() => 'medium');
+  if (['small', 'medium', 'large'].includes(sz)) line.size = sz;
+  // 保留张数：读到就用上（applyKeep 里会按当前 size 重新 resize 并重算 maxItems）
   applyKeep(await tauriInvoke('keep_mode').catch(() => 0));
   alwaysShown = await tauriInvoke('always_mode').catch(() => false);
   tauriInvoke('js_log', { msg: `boot always=${alwaysShown}` }).catch(() => {});

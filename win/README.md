@@ -2,6 +2,9 @@
 
 macOS 版的 Windows 重写。**已经是可以跑起来、能挂东西的版本**，但离 macOS 版的功能完整度还有距离。
 
+> **1.2.0 起的改动**：新增设置窗口（托盘「设置…」）与内置更新源（检查更新 + 下载通道 + 下载安装重启）；
+> 顶部唤醒区改成和 macOS 同规矩的「顶部中间三分之一、高 44 CSS」窄带；补上卡片大小 / 提示音 / 开机自启 / 全局快捷键 Ctrl+Alt+T。
+
 技术路线是 **Tauri 2**（Rust 外壳 + WebView2 界面）：安装包小、以后能顺带出 Linux、系统能力有现成插件。
 界面用 HTML Canvas 逐帧自绘，几何与物理参数照抄 macOS 版，换系统不该觉得「变了个东西」。
 
@@ -26,22 +29,30 @@ macOS 版的 Windows 重写。**已经是可以跑起来、能挂东西的版本
 | **钉住**（点夹子）= 固定在最前面、永不自动删 | ✅ | 钉住后灌 20 条把容量撑爆：最左边那张 `item 6` 仍在原位，其余已刷到 26~32 |
 | 钉住的卡片照样能悬停 / 放大 / 点叉号 | ✅ | 日志 `js: pin p13 -> kept=true` 后悬停卡身 `js: hover id=p13 hit=true`（修掉了「点不到、像死了一样」） |
 | **满线自动清理（看得见）**：最老那张换到最前面那一格，然后掉下去 | ✅ | 日志 `drop p1 idx=19 rect=125,27`（p1 是第一条内容，被换到可见的第 19 位再掉）；逐帧拍到 `numbered item 23` 脱钩斜着下落 |
-| 保留张数 25/50/100、一直显示 会存盘 | ✅ | 写在 `%APPDATA%\liangyijia\settings.txt`，重启保留 |
+| 全部设置存盘 | ✅ | 写在 `%APPDATA%\liangyijia\settings.json`（旧的 settings.txt 启动时自动迁移）；实测点开关后文件里 `"always": true` |
 | 深浅主题跟随系统 | ✅ | 之前写死深色，现在读 `prefers-color-scheme`，系统是浅色卡片就是白的 |
 | 只有复制时显示（默认） | ✅ | 启动时线收起；复制内容后滑下来；3.2 秒无交互自动收回（日志 `hide: idle=3202ms`） |
-| 指针贴屏幕顶部把线叫出来 | ✅ | 指针移到 y≤234 时线放下；停在那里不动也保持 |
+| 顶部唤醒条带（和 macOS 同规矩：顶部中间三分之一、高 44 CSS，停 0.25 秒才放下） | ✅ | 像素对比：中央 y=100 CSS（旧的 234 区域里）不唤醒；中央 y=20 CSS 唤醒；左上角 y=20 CSS 不唤醒；移出后 3.2 秒收回 |
 | 一直显示（托盘开关） | ✅ | 托盘勾选后指针移开 5.5 秒线仍在 |
 | 点叉号删除卡片 | ✅ | 点击后 `rects` 4→3，卡片消失 |
 | 托盘图标 + 菜单（显示/隐藏、退出） | ✅ | 任务栏通知区可见衣架图标 |
 | 绳子 / 夹子 / 卡片 / 落位摆动 / 风 | ✅ | 与 macOS 版同一套公式 |
 | 文字卡 / 链接卡渲染、深浅主题 | ✅ | |
+| **设置窗口**（托盘「设置…」） | ✅ | 一直显示 / 保留张数（一屏·25·50·100）/ 卡片大小（小·中·大）/ 提示音 / 开机自启 / 全局快捷键说明 / 清空线上全部 / 更新 / 下载通道 |
+| **卡片大小 小 / 中 / 大**（设置窗口与托盘「卡片大小」） | ✅ | 改完立刻按 `Size.x` 重算版式（小 0.8 / 中 1 / 大 1.35） |
+| **直接点卡片开关能改设置**（设置窗口是普通窗口） | ✅ | 点「一直显示」→ settings.json `always: true`；点「开机自动启动」→ Run 键写入 `LiangYijia = <exe 路径>` |
+| **开机自启**（HKCU Run 项） | ✅ | `reg query …\Run /v LiangYiJia` 读出 `C:\work\liangyijia\src-tauri\target\release\liangyijia.exe` |
+| **全局快捷键 Ctrl+Alt+T** 显示 / 隐藏线 | ✅ | 发按键前后顶部像素差 69189 / 2794 列（收起），再按一次恢复（69104 / 2794 列） |
+| 挂上新内容提示音（MessageBeep，可在设置关） | ✅ 代码已接 | 未见耳朵验收（虚拟机音频），设置里默认开 |
+| **检查更新**（更新源固定 `github.com/hwl513782273/LiangYiJia`） | ✅ | 真实 API：本机 1.2.0 vs 仓库最新 v1.1.1 → 显示「已是最新版本（1.1.1）。」 |
+| **下载并安装**：按下载通道顺序尝试，报错 / 卡住 12 秒 / 大小不符自动换下一个 | ✅ | 测试用假源（v9.9.9 指向真 v1.1.1 arm64 包）：ghfast.top 下载 1425509 字节、大小校验通过 → 解压替换 exe → 自动重启（PID 105…、exe 变成 1.1.1） |
+| 下载通道管理（顺序、启停、加自定义镜像、删自定义、至少留一个启用） | ✅ | 默认：ghfast.top → gh-proxy.com → ghproxy.net → GitHub 直连（与设计截图一致） |
 
 ## 还没做
 
 - **截图文件夹监听**：`Win+PrtSc` 存到「图片\屏幕截图」、`Win+Shift+S` 只进剪贴板，需要盯着多个来源
 - **多屏与 DPI 切换**：目前只取主屏；副屏不同缩放还没处理
-- **开机自启**：注册表 Run 项或计划任务
-- **保留数 / 滚轮回看**：界面层有（`keepOnLine` / `frontScroll`），托盘菜单还没接，滚轮也收不到（窗口不激活）
+- **保留数 / 滚轮回看**：保留张数已经能在托盘和设置窗口里设；**滚轮回看仍收不到**（窗口不激活收不到 wheel）
 - **悬停按 Delete 删除**：窗口 `WS_EX_NOACTIVATE`，键盘事件进不来，现在只能点叉号
 - **NSIS 安装包**：这台 ARM64 Windows 上跑不出来 —— Tauri 缓存里的 `makensis.exe`（2.5KB 那个）
   是个启动器，起不来（`error 0x2`）；换成真正的 `NSIS\Bin\makensis.exe` 又缺依赖 DLL
@@ -49,6 +60,40 @@ macOS 版的 Windows 重写。**已经是可以跑起来、能挂东西的版本
 - **网页标题抓取**：链接卡现在显示域名，不是真实标题
 - **钉住状态不持久化**：钉住只在本次运行有效（macOS 版会存）
 - **滚轮回看**：窗口不激活收不到 wheel，25/50/100 张里靠左的部分看不到，只能等它被删
+
+## 1.2.0：唤醒条带、设置窗口、内置更新源
+
+### 顶部唤醒条带（改小）
+- **旧的**：指针 y ≤ `panelHeight + 24`（≈234 CSS）、整屏宽就算贴顶 —— 划过上半屏就掉线，太容易误触发。
+- **现在**（对齐 macOS 的 revealBand）：**屏幕顶部中间三分之一、高 44 CSS** 的窄带；
+  指针在里面**停够 0.25 秒**才放下线。已经放下以后保持区域不变（从屏幕顶到带子底边）；
+  用快捷键藏线时若指针还在带带里，要离开条带才重新算（`wakeHeld`，与 macOS 的 menuBarSuppressed 对应）。
+- 常量在 `ui/src/app.js`：`WAKE_BAND_H = 44`、`WAKE_DELAY = 250`。
+
+### 设置窗口
+- 托盘菜单「设置…」打开；窗口在 `tauri.conf.json` 里预先建好（`visible:false`），关闭时拦下来改成隐藏、不销毁。
+- 页面 `ui/settings.html` + `ui/src/settings.{css,js}`。
+- 内容：**显示**（一直显示、保留张数、卡片大小、提示音、开机自启、快捷键说明）、
+  **操作**（清空线上的全部）、**更新**（当前版本 + 架构 + 更新源 + 检查更新 + 下载并安装 + 进度条）、
+  **下载通道（顺序即优先级）**。
+- Rust 侧设置统一存 `settings.json`（字段：`keep` / `always` / `size` / `sound` / `autostart` / `channels`）。
+  设置窗口与托盘改的是同一份 state；`notify_settings_changed` 拿改前改后对比，把变化推给 line 窗口并把托盘勾选同步。
+
+### 内置更新源与下载通道
+- 更新源：`https://api.github.com/repos/hwl513782273/LiangYiJia/releases/latest`（固定指向我们自己的仓库）。
+  按当前 exe 的编译架构挑包：arm64 → `*-win-arm64.zip`、x64 → `*-win-x64.zip`（兜底挑含 `win` 的 zip）。
+- 下载走 `curl.exe`（Windows 自带），每个通道 `--connect-timeout 12 --speed-limit 512 --speed-time 12 --max-time 600`：
+  **连不上 12 秒 / 速率卡住 12 秒 / 退出码非 0 / 文件字节数与 release 里写的不一样 → 换下一个通道**。
+- 默认通道（和界面上那四条一致，顺序即优先级）：
+  1. `ghfast.top`（前缀 `https://ghfast.top/`）
+  2. `gh-proxy.com`（`https://gh-proxy.com/`）
+  3. `ghproxy.net`（`https://ghproxy.net/`）
+  4. `GitHub 直连`（不加前缀）
+- 内置通道只能停用不能删；自定义镜像可删；**至少保留一个启用**（Rust 侧和前端都拦）。
+- 安装：下载完成（`update.zip` 落在 `%TEMP%\liangyijia-update\`）→ 写 `install-update.ps1` →
+  等本进程退出 → `Expand-Archive` → 复制 `liangyijia.exe` 覆盖当前 exe → `Start-Process` 重新拉起。
+- 测试覆盖项（环境变量）：`LIANGYIJIA_UPDATE_API` 可把更新源指到本地（`file:///...json`）用假 release 验收；
+  `LIANGYIJIA_OPEN_SETTINGS=1` 启动时自动打开设置窗口。
 
 ## 满线清理的规矩（Windows 和 macOS 不一样）
 
@@ -109,19 +154,22 @@ cd win/ui && python3 -m http.server 8765    # 浏览器打开 index.html
 `?demo=overflow` 复现超限清理、`?debug=1` 显示读数。
 
 环境变量（原生用）：`LIANGYIJIA_DEMO=1` 塞示例卡片、`LIANGYIJIA_DEBUG=1` 输出光标与按键诊断日志到
-`%TEMP%\liangyijia.log`。
+`%TEMP%\liangyijia.log`、`LIANGYIJIA_OPEN_SETTINGS=1` 启动即打开设置窗口、
+`LIANGYIJIA_UPDATE_API=…` 把更新源覆盖成本地假 release（验收用）。
 
 ## 结构
 
 ```
 win/
 ├── ui/                     前端（纯 HTML/Canvas，不依赖 Windows）
-│   ├── index.html
+│   ├── index.html          线上的界面
+│   ├── settings.html       设置窗口（1.2.0）
 │   └── src/{app,line,draw,layout,spring,textcard}.js + style.css
+│       settings.js + settings.css          设置窗口交互与样式
 └── src-tauri/              Rust 外壳
-    ├── src/main.rs         窗口样式、光标轮询、剪贴板、托盘
-    ├── tauri.conf.json     透明/置顶/无边框窗口配置
-    └── capabilities/       前端权限（只开核心集）
+    ├── src/main.rs         窗口样式、光标轮询、剪贴板、托盘、设置、更新、热键
+    ├── tauri.conf.json     line（透明/置顶/无边框）+ settings（隐藏、点击托盘才显示）
+    └── capabilities/       前端权限（只开核心集，line + settings 两个窗口）
 ```
 
 ## 三个平台限制

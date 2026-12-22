@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>晾衣架 · 设置</title>
+  <link rel="stylesheet" href="src/settings.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img class="logo" src="icon.png" alt="" />
+      <div>
+        <div class="title">晾衣架 · 设置</div>
+        <div class="subtitle">LiangYiJia <span class="mono" id="ver">–</span></div>
+      </div>
+    </div>
+    <span class="muted">改动自动保存</span>
+  </header>
+
+  <main>
+    <!-- 显示 -->
+    <section class="card">
+      <div class="card-head"><span class="card-title">显示</span></div>
+
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">一直显示</div>
+          <div class="row-desc">线常驻屏幕顶，不再因为指针离开而收回</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="set-always" /><span class="track"></span></label>
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">保留张数</div>
+          <div class="row-desc">挂满以后，把最老那张换到最前面那一格掉下去</div>
+        </div>
+        <div class="seg" id="seg-keep">
+          <button data-v="0">一屏</button>
+          <button data-v="25">25 张</button>
+          <button data-v="50">50 张</button>
+          <button data-v="100">100 张</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">卡片大小</div>
+          <div class="row-desc">和 macOS 版的「尺寸」一样：小 / 中 / 大</div>
+        </div>
+        <div class="seg" id="seg-size">
+          <button data-v="small">小</button>
+          <button data-v="medium">中</button>
+          <button data-v="large">大</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">挂上新内容时播放提示音</div>
+          <div class="row-desc">复制文字 / 链接 / 图片挂上线时响一下</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="set-sound" /><span class="track"></span></label>
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">开机自动启动</div>
+          <div class="row-desc">登录 Windows 后自动运行（当前用户注册表 Run 项，不需要管理员）</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="set-autostart" /><span class="track"></span></label>
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">全局快捷键</div>
+          <div class="row-desc">显示 / 隐藏线：Ctrl + Alt + T（和 macOS 版默认的 ⌃⌥T 对应）</div>
+        </div>
+        <span class="badge">固定</span>
+      </div>
+    </section>
+
+    <!-- 操作 -->
+    <section class="card">
+      <div class="card-head"><span class="card-title">操作</span></div>
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">清空线上的全部</div>
+          <div class="row-desc">把现在挂着的卡片全部取下来</div>
+        </div>
+        <button class="btn danger" id="btn-clear">清空</button>
+      </div>
+    </section>
+
+    <!-- 更新 -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">更新</span>
+        <span class="muted">更新源：<span class="mono">github.com/hwl513782273/LiangYiJia</span>（内置）</span>
+      </div>
+      <div class="row">
+        <div class="grow">
+          <div class="row-title">当前版本 <span class="mono" id="cur-ver">–</span> <span class="badge" id="arch-badge"></span></div>
+          <div class="row-desc" id="update-status">点「检查更新」查询仓库里的最新版本。</div>
+        </div>
+        <button class="btn primary" id="btn-check">检查更新</button>
+      </div>
+
+      <div id="update-box" class="update-box" hidden>
+        <div class="update-head">
+          <span class="row-title">发现新版本 <span class="mono" id="new-ver"></span></span>
+          <span class="muted mono" id="new-asset"></span>
+        </div>
+        <pre class="update-notes" id="new-notes"></pre>
+        <div class="update-actions">
+          <button class="btn primary" id="btn-install">下载并安装</button>
+          <span class="muted" id="dl-state"></span>
+        </div>
+        <div class="progress" id="dl-progress" hidden><div class="bar" id="dl-bar"></div></div>
+      </div>
+    </section>
+
+    <!-- 下载通道 -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">下载通道（顺序即优先级）</span>
+      </div>
+      <div id="channel-list" class="vlist"></div>
+      <div class="add-row">
+        <input id="chan-name" class="input" placeholder="名称（可留空）" />
+        <input id="chan-prefix" class="input mono grow" placeholder="前缀，如 https://ghproxy.net/" />
+        <button class="btn" id="chan-add">添加</button>
+      </div>
+      <p class="foot">按从上到下的顺序尝试：某个通道报错、卡住超过 12 秒或文件不完整就自动换下一个。内置通道只能停用、不能删除；自定义镜像可删除。至少保留一个启用的通道。</p>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="src/settings.js"></script>
+</body>
+</html>

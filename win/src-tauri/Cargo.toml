@@ -1,6 +1,6 @@
 [package]
 name = "liangyijia"
-version = "0.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "LiangYiJia - hangs screenshots, text, links and images on a line at the top of the screen"
 authors = ["banqiu"]

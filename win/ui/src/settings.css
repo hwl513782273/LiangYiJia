@@ -1,0 +1,167 @@
+/* 设置窗口样式：和「下载通道」那套深色卡片风一致；强调色沿用 App 图标的蓝色。
+   调用时机：settings.html 加载时引入。 */
+
+:root {
+  --bg: #111418;
+  --card: #1a1f26;
+  --card-2: #20262e;
+  --border: #2a323c;
+  --text: #e8ecf1;
+  --muted: #8b95a3;
+  --accent: #3b6dd1;
+  --accent-2: #4f82e8;
+  --danger: #e5534b;
+  --mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", "Microsoft YaHei", -apple-system, sans-serif;
+  font-size: 14px;
+  overflow-y: auto;
+}
+
+/* ---------- 顶栏 ---------- */
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+  background: #161a20;
+  position: sticky; top: 0; z-index: 5;
+}
+.brand { display: flex; align-items: center; gap: 12px; }
+.logo { width: 40px; height: 40px; border-radius: 10px; }
+.title { font-size: 16px; font-weight: 600; }
+.subtitle { font-size: 12px; color: var(--muted); }
+.muted { color: var(--muted); font-size: 12px; }
+.mono { font-family: var(--mono); }
+
+/* ---------- 版面 ---------- */
+main {
+  max-width: 980px; margin: 0 auto;
+  padding: 18px 20px 30px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+.card-title { font-weight: 600; font-size: 14px; }
+
+.row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 11px 0;
+  border-top: 1px solid #232a33;
+}
+.card-head + .row { border-top: none; }
+.grow { flex: 1; min-width: 0; }
+.row-title { font-size: 13.5px; }
+.row-desc { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+.badge {
+  display: inline-block; font-size: 11px; padding: 2px 8px;
+  border-radius: 999px; border: 1px solid var(--border); color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ---------- 开关 ---------- */
+.switch { position: relative; display: inline-block; width: 46px; height: 26px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch .track {
+  position: absolute; inset: 0; background: #2c343f;
+  border-radius: 999px; transition: background 0.15s; cursor: pointer;
+}
+.switch .track::after {
+  content: ""; position: absolute; left: 3px; top: 3px;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: #fff; transition: transform 0.15s;
+}
+.switch input:checked + .track { background: var(--accent-2); }
+.switch input:checked + .track::after { transform: translateX(20px); }
+.switch input:focus-visible + .track { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+
+/* ---------- 分段按钮（保留张数 / 卡片大小） ---------- */
+.seg {
+  display: inline-flex; flex: none;
+  background: var(--card-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 2px; gap: 2px;
+}
+.seg button {
+  background: transparent; color: var(--muted); border: none;
+  border-radius: 6px; padding: 5px 12px; font-size: 13px; cursor: pointer;
+  white-space: nowrap;
+}
+.seg button:hover { color: var(--text); }
+.seg button.on { background: var(--accent); color: #fff; }
+
+/* ---------- 按钮 / 输入框 ---------- */
+.btn {
+  background: var(--card-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 14px; cursor: pointer; font-size: 13px; white-space: nowrap;
+}
+.btn:hover { background: #27303a; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-2); }
+.btn.danger { color: #ffb4ae; border-color: #5a2c2c; background: #2a1a1c; }
+.btn.danger:hover { background: #3a2224; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.input {
+  background: var(--card-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 12px; font-size: 13px; outline: none;
+}
+.input:focus { border-color: var(--accent); }
+
+/* ---------- 下载通道 ---------- */
+.vlist { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.chan-row {
+  display: flex; align-items: center; gap: 8px;
+  background: #1e242c; border: 1px solid #262e38;
+  border-radius: 10px; padding: 8px 10px;
+}
+.chan-row .arrow {
+  width: 26px; height: 26px; flex: none;
+  border-radius: 6px; border: none; background: transparent;
+  color: var(--muted); cursor: pointer; font-size: 12px;
+}
+.chan-row .arrow:hover:not(:disabled) { background: #2a323c; color: var(--text); }
+.chan-row .arrow:disabled { opacity: 0.25; cursor: default; }
+.chan-row .idx { color: var(--muted); width: 16px; text-align: center; font-size: 12px; }
+.chan-row .chan-name { font-family: var(--mono); font-size: 13px; }
+.chan-row .switch { width: 42px; height: 24px; }
+.chan-row .switch .track::after { width: 18px; height: 18px; }
+.chan-row .switch input:checked + .track::after { transform: translateX(18px); }
+
+.add-row { display: flex; gap: 8px; }
+.add-row .input { min-width: 150px; }
+.foot { margin-top: 10px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+
+/* ---------- 更新 ---------- */
+.update-box { border-top: 1px solid #232a33; margin-top: 4px; padding-top: 10px; }
+.update-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.update-notes {
+  margin-top: 8px; font-size: 12.5px; line-height: 1.6; color: #cbd4e0;
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 170px; overflow: auto;
+  background: #151a21; border: 1px solid #232a33; border-radius: 8px;
+  padding: 10px; font-family: inherit;
+}
+.update-actions { display: flex; align-items: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+.progress { margin-top: 10px; height: 8px; border-radius: 999px; background: #262e38; overflow: hidden; }
+.progress .bar { width: 0; height: 100%; background: var(--accent-2); transition: width 0.2s; }
+
+/* ---------- 提示条 ---------- */
+.toast {
+  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+  background: #2a323c; color: var(--text);
+  padding: 8px 16px; border-radius: 8px; font-size: 13px;
+  border: 1px solid #3a4450; z-index: 20;
+}

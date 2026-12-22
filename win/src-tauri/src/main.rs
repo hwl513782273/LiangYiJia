@@ -6,10 +6,11 @@
 // 调用时机：开机自启或用户双击 exe 时由系统拉起，之后常驻。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 /// 窗口高度（逻辑点）。比带子本身（约 210）高，给掉落的卡片留出下坠空间：
@@ -32,48 +33,247 @@ static CLICK_THROUGH: AtomicBool = AtomicBool::new(true);
 /// 剪贴板内容的指纹，用来判断「变了没有」。
 static CLIP_HASH: AtomicU64 = AtomicU64::new(0);
 
-/// 设置文件路径。macOS 版用 UserDefaults 保存这两个开关，Windows 这边用一个小文本文件。
-fn settings_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var("APPDATA").ok()?;
-    let dir = std::path::Path::new(&base).join("liangyijia");
-    let _ = std::fs::create_dir_all(&dir);
-    Some(dir.join("settings.txt"))
+/// ——— 设置 ———
+/// 存在 `%APPDATA%\liangyijia\settings.json`（旧版本是 settings.txt，启动时迁移一次）。
+/// 字段名和前端 settings.js 用的 JSON 同名，改一个地方就行。
+
+/// 一条下载通道。`direct` 表示 GitHub 直连（不加镜像前缀）。
+#[derive(Clone, Serialize, Deserialize, Debug)]
+struct Channel {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    prefix: String,
+    #[serde(default = "yes")]
+    enabled: bool,
+    #[serde(default)]
+    builtin: bool,
+    #[serde(default)]
+    direct: bool,
 }
 
-/// 读设置。文件不存在就用默认值（保留一屏、只有复制时显示）。
-fn load_settings() {
-    let Some(path) = settings_path() else { return };
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    for line in text.lines() {
-        if let Some(v) = line.strip_prefix("keep=") {
-            if let Ok(n) = v.trim().parse::<u32>() {
-                KEEP_COUNT.store(n, Ordering::Relaxed);
-            }
-        }
-        if let Some(v) = line.strip_prefix("always=") {
-            ALWAYS_SHOWN.store(v.trim() == "1", Ordering::Relaxed);
+fn yes() -> bool { true }
+fn default_size() -> String { "medium".into() }
+
+/// 内置下载通道：顺序即优先级。默认顺序和设置窗口里那四条一致：
+/// ghfast.top → gh-proxy.com → ghproxy.net → GitHub 直连。
+fn default_channels() -> Vec<Channel> {
+    vec![
+        Channel { id: "ghfast".into(), name: "ghfast.top".into(), prefix: "https://ghfast.top/".into(), enabled: true, builtin: true, direct: false },
+        Channel { id: "ghproxy".into(), name: "gh-proxy.com".into(), prefix: "https://gh-proxy.com/".into(), enabled: true, builtin: true, direct: false },
+        Channel { id: "ghnet".into(), name: "ghproxy.net".into(), prefix: "https://ghproxy.net/".into(), enabled: true, builtin: true, direct: false },
+        Channel { id: "direct".into(), name: "GitHub 直连".into(), prefix: String::new(), enabled: true, builtin: true, direct: true },
+    ]
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+struct Settings {
+    /// 保留张数：0 = 一屏放得下几张就几张；25/50/100 = 保留这么多，超出掉最老那张。
+    #[serde(default)]
+    keep: u32,
+    /// 一直显示：线常驻，不因为指针离开而收回。
+    #[serde(default)]
+    always: bool,
+    /// 卡片尺寸 small / medium / large（对应 layout.js 的 SIZE_SCALES）
+    #[serde(default = "default_size")]
+    size: String,
+    /// 挂上新内容时响一下（默认开，和 macOS 版的 soundOn 一致）
+    #[serde(default = "yes")]
+    sound: bool,
+    /// 开机自启（写 HKCU Run 项）
+    #[serde(default)]
+    autostart: bool,
+    #[serde(default = "default_channels")]
+    channels: Vec<Channel>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            keep: 0,
+            always: false,
+            size: default_size(),
+            sound: true,
+            autostart: false,
+            channels: default_channels(),
         }
     }
 }
 
-/// 存设置。写失败不影响使用，顶多下次启动回到默认。
-fn save_settings() {
-    let Some(path) = settings_path() else { return };
-    let body = format!(
-        "keep={}\nalways={}\n",
-        KEEP_COUNT.load(Ordering::Relaxed),
-        if ALWAYS_SHOWN.load(Ordering::Relaxed) { 1 } else { 0 }
-    );
-    let _ = std::fs::write(path, body);
+/// 运行时设置。用 `Mutex<Option<..>>` 而不是 OnceLock：不需要额外的初始化步骤。
+static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
+
+/// 读写设置的统一入口（锁中毒也照样取出来，不让一个小问题把整个应用卡死）。
+fn with_settings<R>(f: impl FnOnce(&mut Settings) -> R) -> R {
+    let mut guard = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let s = guard.get_or_insert_with(Settings::default);
+    f(s)
 }
 
-/// 「一直显示」开关：true = 线常驻；false = 只有复制内容时才滑下来，过几秒收回。
-/// 和 macOS 版菜单里那个开关同一语义。前端启动时读一次，之后靠事件同步。
-static ALWAYS_SHOWN: AtomicBool = AtomicBool::new(false);
+fn settings_clone() -> Settings {
+    with_settings(|s| s.clone())
+}
 
-/// 保留张数：0 = 一屏能放几张就几张；25/50/100 = 保留这么多，超出就把最老的自动删掉。
-/// 对应 macOS 版菜单里的「保留 25 / 50 / 100」。
-static KEEP_COUNT: AtomicU32 = AtomicU32::new(0);
+fn settings_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var("APPDATA").ok()?;
+    let dir = std::path::Path::new(&base).join("liangyijia");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("settings.json"))
+}
+
+fn legacy_settings_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var("APPDATA").ok()?;
+    Some(std::path::Path::new(&base).join("liangyijia").join("settings.txt"))
+}
+
+/// 读设置。没有 settings.json 就看旧版 settings.txt（keep= / always=），
+/// 再没有就用默认值（保留一屏、只有复制时显示、中号、声音开、默认下载通道）。
+fn load_settings() {
+    let mut s = Settings::default();
+    if let Some(p) = settings_path() {
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            if let Ok(parsed) = serde_json::from_str::<Settings>(&text) {
+                s = parsed;
+            }
+        } else if let Some(lp) = legacy_settings_path() {
+            if let Ok(text) = std::fs::read_to_string(&lp) {
+                for line in text.lines() {
+                    if let Some(v) = line.strip_prefix("keep=") {
+                        if let Ok(n) = v.trim().parse::<u32>() { s.keep = n; }
+                    }
+                    if let Some(v) = line.strip_prefix("always=") {
+                        s.always = v.trim() == "1";
+                    }
+                }
+            }
+        }
+    }
+    // 坏配置兜底：通道列表空 / 没有一条启用 → 回默认，免得更新功能直接报废
+    if s.channels.is_empty() || !s.channels.iter().any(|c| c.enabled) {
+        s.channels = default_channels();
+    }
+    if !["small", "medium", "large"].contains(&s.size.as_str()) {
+        s.size = default_size();
+    }
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+}
+
+/// 存设置。写失败不影响使用，顶多下次启动回到默认。
+fn save_settings() {
+    let Some(p) = settings_path() else { return };
+    let s = settings_clone();
+    if let Ok(text) = serde_json::to_string_pretty(&s) {
+        let _ = std::fs::write(p, text);
+    }
+}
+
+/// 托盘菜单里会被设置窗口改到的勾选项，存进 state 以便同步勾选状态。
+struct TrayHandles {
+    always: tauri::menu::CheckMenuItem<tauri::Wry>,
+    keep: Vec<tauri::menu::CheckMenuItem<tauri::Wry>>,
+    size: Vec<tauri::menu::CheckMenuItem<tauri::Wry>>,
+}
+
+/// 设置变了：通知两个窗口，并把托盘菜单的勾选同步过来。
+/// `before` 用来判断哪一项真的变了（只给对应窗口发事件）。
+fn notify_settings_changed(app: &tauri::AppHandle, before: &Settings, after: &Settings) {
+    if before.keep != after.keep {
+        let _ = app.emit_to("line", "keep-changed", after.keep);
+    }
+    if before.always != after.always {
+        let _ = app.emit_to("line", "always-changed", after.always);
+    }
+    if before.size != after.size {
+        let _ = app.emit_to("line", "size-changed", after.size.clone());
+    }
+    // 两个窗口都发一份完整设置：settings 窗口用来同步托盘那边的改动
+    let _ = app.emit_to("line", "settings-changed", after.clone());
+    let _ = app.emit_to("settings", "settings-changed", after.clone());
+
+    // 托盘菜单的勾选跟着改（不然从设置窗口改了、托盘菜单还停在旧勾）
+    if let Some(h) = app.try_state::<TrayHandles>() {
+        let _ = h.always.set_checked(after.always);
+        for (i, item) in h.keep.iter().enumerate() {
+            let v = [0u32, 25, 50, 100][i.min(3)];
+            let _ = item.set_checked(v == after.keep);
+        }
+        for (i, item) in h.size.iter().enumerate() {
+            let v = ["small", "medium", "large"][i.min(2)];
+            let _ = item.set_checked(v == after.size);
+        }
+    }
+}
+
+/// 把一段 patch（JSON）应用到设置上。字段名和 Settings 一致；不合法/不发就别动。
+fn apply_settings_patch(s: &mut Settings, patch: &serde_json::Value) {
+    if let Some(v) = patch.get("keep").and_then(|v| v.as_u64()) {
+        s.keep = v as u32;
+    }
+    if let Some(v) = patch.get("always").and_then(|v| v.as_bool()) {
+        s.always = v;
+    }
+    if let Some(v) = patch.get("size").and_then(|v| v.as_str()) {
+        if ["small", "medium", "large"].contains(&v) {
+            s.size = v.to_string();
+        }
+    }
+    if let Some(v) = patch.get("sound").and_then(|v| v.as_bool()) {
+        s.sound = v;
+    }
+    if let Some(v) = patch.get("autostart").and_then(|v| v.as_bool()) {
+        s.autostart = v;
+    }
+    if let Some(v) = patch.get("channels") {
+        if let Ok(list) = serde_json::from_value::<Vec<Channel>>(v.clone()) {
+            // 至少保留一条启用的通道，否则更新功能就断了
+            if list.iter().any(|c| c.enabled) {
+                s.channels = list;
+            }
+        }
+    }
+}
+
+/// 托盘菜单改设置：更新 state → 存盘 → 同步托盘勾选 + 通知窗口。
+fn set_settings(app: &tauri::AppHandle, f: impl FnOnce(&mut Settings)) {
+    let before = settings_clone();
+    let after = with_settings(|s| { f(s); s.clone() });
+    save_settings();
+    if before.autostart != after.autostart {
+        set_autostart(after.autostart);
+    }
+    notify_settings_changed(app, &before, &after);
+}
+
+/// 开机自启：写 / 删 HKCU\...\Run 项（当前用户，不需要管理员）。
+fn set_autostart(on: bool) {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    let mut cmd = std::process::Command::new("reg.exe");
+    if on {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                cmd.args(["add", key, "/v", "LiangYiJia", "/t", "REG_SZ", "/d"])
+                    .arg(exe.to_string_lossy().to_string())
+                    .arg("/f");
+            }
+            Err(_) => return,
+        }
+    } else {
+        cmd.args(["delete", key, "/v", "LiangYiJia", "/f"]);
+    }
+    hide_console(&mut cmd);
+    let _ = cmd.output();
+}
+
+/// 子进程一律不弹黑窗（cmd / curl / powershell / reg 都是）。
+fn hide_console(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+}
 
 /// 前端是否已经注册好事件监听。
 /// 剪贴板线程必须等它变 true 才开始读剪贴板 —— 否则启动那一刻的内容会在
@@ -248,13 +448,371 @@ fn frontend_ready() {
 /// 前端启动时问一次当前保留张数（0 = 一屏）。
 #[tauri::command]
 fn keep_mode() -> u32 {
-    KEEP_COUNT.load(Ordering::Relaxed)
+    with_settings(|s| s.keep)
 }
 
 /// 前端启动时问一次「一直显示」当前是开还是关。
 #[tauri::command]
 fn always_mode() -> bool {
-    ALWAYS_SHOWN.load(Ordering::Relaxed)
+    with_settings(|s| s.always)
+}
+
+/// 前端启动时问一次卡片尺寸（small / medium / large）。
+#[tauri::command]
+fn size_mode() -> String {
+    with_settings(|s| s.size.clone())
+}
+
+/// 设置窗口读全量设置。
+#[tauri::command]
+fn get_settings() -> Settings {
+    settings_clone()
+}
+
+/// 设置窗口改设置：写入 state → 存盘 → 同步托盘 + 通知 line 窗口，返回改完的整份设置。
+#[tauri::command]
+fn update_settings(app: tauri::AppHandle, patch: serde_json::Value) -> Settings {
+    let before = settings_clone();
+    let after = with_settings(|s| {
+        apply_settings_patch(s, &patch);
+        s.clone()
+    });
+    save_settings();
+    if before.autostart != after.autostart {
+        set_autostart(after.autostart);
+    }
+    notify_settings_changed(&app, &before, &after);
+    after
+}
+
+/// 设置窗口的「清空线上的全部」：通知 line 窗口把卡片都取下来。
+#[tauri::command]
+fn clear_line(app: tauri::AppHandle) {
+    let _ = app.emit_to("line", "clear-all", ());
+}
+
+/// 当前版本 / 架构 / 更新源。设置窗口开场读一次。
+#[tauri::command]
+fn app_info(app: tauri::AppHandle) -> serde_json::Value {
+    serde_json::json!({
+        "version": app.package_info().version.to_string(),
+        "arch": std::env::consts::ARCH,
+        "repo": UPDATE_REPO,
+    })
+}
+
+// ——— 更新 ———
+/// 更新源固定指向我们自己的仓库（GitHub Releases）。
+const UPDATE_REPO: &str = "hwl513782273/LiangYiJia";
+
+/// 当前构建对应的 Windows 安装包后缀（x64 / arm64 两个包）。
+fn asset_suffix() -> &'static str {
+    if cfg!(target_arch = "aarch64") { "-win-arm64.zip" } else { "-win-x64.zip" }
+}
+
+/// 版本比较：a 比 b 新返回 true。按数字段比（1.10 > 1.9），tag 的 v 前缀忽略。
+fn version_gt(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim().trim_start_matches('v')
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+    let (pa, pb) = (parse(a), parse(b));
+    for i in 0..pa.len().max(pb.len()) {
+        let (x, y) = (pa.get(i).copied().unwrap_or(0), pb.get(i).copied().unwrap_or(0));
+        if x != y { return x > y; }
+    }
+    false
+}
+
+#[derive(Serialize)]
+struct UpdateInfo {
+    current: String,
+    latest: String,
+    tag: String,
+    has_update: bool,
+    page: String,
+    asset: String,
+    url: String,
+    size: u64,
+    notes: String,
+}
+
+/// 跑一次 curl.exe 取文本。失败时把 stderr / 退出码带回来。
+fn curl_text(args: &[&str]) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args(args);
+    hide_console(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("无法运行 curl.exe：{e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let code = out.status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+        return Err(if err.is_empty() { format!("curl 退出码 {code}") } else { format!("curl：{err}") });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// 检查更新：问 GitHub API 要最新 release，挑出当前架构的 zip。
+/// 点「检查更新」时调一次；可能要十几秒，所以用 async 命令（不卡界面）。
+#[tauri::command(async)]
+fn check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    // 默认直接问 GitHub API；开发/验收时可用 LIANGYIJIA_UPDATE_API 指到本地假数据（如 file:///C:/...）
+    let api = std::env::var("LIANGYIJIA_UPDATE_API")
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest"));
+    let body = curl_text(&[
+        "-sSL", "--max-time", "20",
+        "-H", "User-Agent: LiangYiJia",
+        "-H", "Accept: application/vnd.github+json",
+        &api,
+    ])?;
+    let v: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| "更新源返回的不是合法 JSON".to_string())?;
+    if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+        return Err(format!("更新源：{msg}"));
+    }
+    let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or("").to_string();
+    if tag.is_empty() {
+        return Err("更新源没有返回版本号".into());
+    }
+    let latest = tag.trim_start_matches('v').to_string();
+    let current = app.package_info().version.to_string();
+
+    // 先挑当前架构的包；万一某个版本只发了一个包，退一步挑任意 Windows zip
+    let suffix = asset_suffix();
+    let mut asset = String::new();
+    let mut url = String::new();
+    let mut size = 0u64;
+    if let Some(list) = v.get("assets").and_then(|a| a.as_array()) {
+        let name_of = |a: &serde_json::Value| -> String {
+            a.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string()
+        };
+        let pick = list.iter().find(|a| name_of(a).ends_with(suffix))
+            .or_else(|| list.iter().find(|a| { let n = name_of(a); n.contains("win") && n.ends_with(".zip") }));
+        if let Some(a) = pick {
+            asset = name_of(a);
+            url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            size = a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+        }
+    }
+
+    Ok(UpdateInfo {
+        has_update: version_gt(&latest, &current),
+        current,
+        latest,
+        tag,
+        page: v.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        asset,
+        url,
+        size,
+        notes: v.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+    })
+}
+
+/// 是否已经有更新在下载（防止连点两次）。
+static UPDATE_BUSY: AtomicBool = AtomicBool::new(false);
+/// 下载好的更新包路径，install_update 用。
+static UPDATE_FILE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn update_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("liangyijia-update")
+}
+
+/// 按「下载通道」顺序下载更新包：报错 / 卡住 12 秒 / 文件不完整 → 自动换下一个。
+/// 这是耗时活儿，开线程跑；进度通过 update-progress 事件回报给设置窗口。
+#[tauri::command]
+fn download_update(app: tauri::AppHandle, url: String, size: u64) -> Result<(), String> {
+    if url.trim().is_empty() {
+        return Err("这个版本没有找到安装包".into());
+    }
+    if UPDATE_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("已经在下载了".into());
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let result = download_update_inner(&app, &url, size);
+        UPDATE_BUSY.store(false, Ordering::SeqCst);
+        match result {
+            Ok((path, channel)) => {
+                *UPDATE_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+                let _ = app.emit("update-progress", serde_json::json!({
+                    "stage": "downloaded", "channel": channel,
+                }));
+            }
+            Err(err) => {
+                let _ = app.emit("update-progress", serde_json::json!({
+                    "stage": "error", "error": err,
+                }));
+            }
+        }
+    });
+    Ok(())
+}
+
+fn download_update_inner(
+    app: &tauri::AppHandle,
+    url: &str,
+    size: u64,
+) -> Result<(std::path::PathBuf, String), String> {
+    let dir = update_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let zip = dir.join("update.zip");
+
+    let channels: Vec<Channel> = with_settings(|s| s.channels.clone())
+        .into_iter()
+        .filter(|c| c.enabled)
+        .collect();
+    if channels.is_empty() {
+        return Err("没有启用的下载通道".into());
+    }
+
+    let mut last_err = String::from("全部下载通道均失败");
+    for ch in &channels {
+        // 镜像 = 前缀 + 原始 GitHub 链接；直连不加前缀
+        let cand = if ch.direct || ch.prefix.is_empty() {
+            url.to_string()
+        } else {
+            format!("{}{}", ch.prefix, url)
+        };
+        let _ = std::fs::remove_file(&zip);
+        let _ = app.emit("update-progress", serde_json::json!({
+            "stage": "channel", "name": ch.name,
+        }));
+        log_line(&format!("update: try channel {} -> {}", ch.name, cand));
+
+        let mut cmd = std::process::Command::new("curl.exe");
+        cmd.args([
+            "-sSL", "--fail",
+            "--connect-timeout", "12",   // 连不上：12 秒就放弃
+            "--speed-limit", "512", "--speed-time", "12", // 卡住（低于 512B/s 超过 12 秒）也放弃
+            "--max-time", "600",
+            "-o",
+        ])
+        .arg(&zip)
+        .arg(&cand);
+        hide_console(&mut cmd);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = format!("无法运行 curl.exe：{e}");
+                continue;
+            }
+        };
+
+        let mut outcome: Option<Result<(), String>> = None;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let got = std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0);
+                    if !status.success() {
+                        let code = status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+                        outcome = Some(Err(format!("{} 下载失败（curl 退出码 {code}）", ch.name)));
+                    } else if got == 0 {
+                        outcome = Some(Err(format!("{} 返回了空文件", ch.name)));
+                    } else if size > 0 && got != size {
+                        outcome = Some(Err(format!("{} 文件不完整（{}/{} 字节）", ch.name, got, size)));
+                    } else {
+                        outcome = Some(Ok(()));
+                    }
+                    break;
+                }
+                Ok(None) => {
+                    let got = std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0);
+                    let _ = app.emit("update-progress", serde_json::json!({
+                        "stage": "downloading", "name": ch.name, "got": got, "total": size,
+                    }));
+                    std::thread::sleep(Duration::from_millis(220));
+                }
+                Err(e) => {
+                    outcome = Some(Err(format!("{} 进程异常：{e}", ch.name)));
+                    break;
+                }
+            }
+        }
+
+        match outcome {
+            Some(Ok(())) => {
+                log_line(&format!("update: downloaded via {} ({size} bytes expected)", ch.name));
+                return Ok((zip, ch.name.clone()));
+            }
+            Some(Err(e)) => {
+                log_line(&format!("update: channel failed: {e}"));
+                last_err = e.clone();
+                let _ = app.emit("update-progress", serde_json::json!({
+                    "stage": "channel-failed", "name": ch.name, "error": last_err,
+                }));
+            }
+            None => {}
+        }
+    }
+    Err(last_err)
+}
+
+/// PowerShell 单引号字符串转义：把 ' 写成 ''。
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// 用下载好的 update.zip 替换正在运行的 exe，然后重启。
+/// 做法：写一个 PowerShell 脚本到临时目录，等本进程退出后解压、覆盖、重新启动。
+#[tauri::command]
+fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let zip = UPDATE_FILE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        .ok_or_else(|| "还没有下载好的更新包".to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = update_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let script = dir.join("install-update.ps1");
+    let pid = std::process::id();
+
+    // 注意：这里是 format! 的 raw string，花括号要写 {{ }}；脚本里路径走单引号。
+    let ps = format!(
+        r#"
+$ErrorActionPreference = 'Continue'
+# 等老进程退出（它锁着 exe，退出了才换得掉）
+try {{ Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}
+Start-Sleep -Milliseconds 500
+$zip = {zip}
+$exe = {exe}
+$dest = Join-Path $env:TEMP 'liangyijia-update-extract'
+Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
+Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+$new = Join-Path $dest 'liangyijia.exe'
+for ($i = 0; $i -lt 20; $i++) {{
+    try {{
+        Copy-Item -LiteralPath $new -Destination $exe -Force -ErrorAction Stop
+        break
+    }} catch {{
+        Start-Sleep -Milliseconds 500
+    }}
+}}
+Start-Process -FilePath $exe
+"#,
+        pid = pid,
+        zip = ps_quote(&zip.to_string_lossy()),
+        exe = ps_quote(&exe.to_string_lossy()),
+    );
+
+    // Windows PowerShell 5.1 读带 BOM 的 UTF-8 才对中文路径不乱码
+    let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
+    bytes.extend_from_slice(ps.as_bytes());
+    std::fs::write(&script, bytes).map_err(|e| format!("写更新脚本失败：{e}"))?;
+
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script);
+    hide_console(&mut cmd);
+    cmd.spawn().map_err(|e| format!("启动更新脚本失败：{e}"))?;
+
+    // 等脚本把回应送出去之后退出；脚本那边已经在等我们退出了
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        app2.exit(0);
+    });
+    Ok(())
 }
 
 /// 开发期开关：带环境变量 LIANGYIJIA_DEMO=1 启动时，前端会塞几张示例卡片。
@@ -294,11 +852,32 @@ fn main() {
             frontend_ready,
             keep_mode,
             always_mode,
+            size_mode,
             demo_mode,
-            quit_app
+            quit_app,
+            get_settings,
+            update_settings,
+            clear_line,
+            app_info,
+            check_update,
+            download_update,
+            install_update
         ])
+        // 设置窗口点右上角关闭时藏起来而不是销毁：下次从托盘「设置…」直接再显示
+        .on_window_event(|window, event| {
+            if window.label() == "settings" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
             load_settings();
+            // 开机自启开着就顺手把注册表路径刷新一次（exe 挪了位置也不至于失效）
+            if with_settings(|s| s.autostart) {
+                set_autostart(true);
+            }
 
             let window = app
                 .get_webview_window("line")
@@ -353,63 +932,75 @@ fn main() {
                 use tauri::tray::TrayIconBuilder;
 
                 let show = MenuItem::with_id(app, "show", "显示 / 隐藏", true, None::<&str>)?;
+                let settings_item = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
 
-                // 保留张数：超出就自动把最老的那张掉下去（界面层的掉落动画早就有，
-                // 之前缺的只是这个入口和参数传递）。
-                let cur = KEEP_COUNT.load(Ordering::Relaxed);
-                let k0 = CheckMenuItem::with_id(app, "keep0", "一屏（默认）", true, cur == 0, None::<&str>)?;
-                let k25 = CheckMenuItem::with_id(app, "keep25", "保留 25 张", true, cur == 25, None::<&str>)?;
-                let k50 = CheckMenuItem::with_id(app, "keep50", "保留 50 张", true, cur == 50, None::<&str>)?;
-                let k100 = CheckMenuItem::with_id(app, "keep100", "保留 100 张", true, cur == 100, None::<&str>)?;
+                // 保留张数：超出就自动把最老的那张掉下去（界面层的掉落动画早就有）。
+                let cur_keep = with_settings(|s| s.keep);
+                let k0 = CheckMenuItem::with_id(app, "keep0", "一屏（默认）", true, cur_keep == 0, None::<&str>)?;
+                let k25 = CheckMenuItem::with_id(app, "keep25", "保留 25 张", true, cur_keep == 25, None::<&str>)?;
+                let k50 = CheckMenuItem::with_id(app, "keep50", "保留 50 张", true, cur_keep == 50, None::<&str>)?;
+                let k100 = CheckMenuItem::with_id(app, "keep100", "保留 100 张", true, cur_keep == 100, None::<&str>)?;
                 let keep_sub = Submenu::with_items(app, "保留张数", true, &[&k0, &k25, &k50, &k100])?;
-                let keep_items = [k0, k25, k50, k100];
+
+                // 卡片尺寸：小 / 中 / 大（对齐 macOS 版菜单里的「尺寸」）
+                let cur_size = with_settings(|s| s.size.clone());
+                let sz_small = CheckMenuItem::with_id(app, "size-small", "小", true, cur_size == "small", None::<&str>)?;
+                let sz_medium = CheckMenuItem::with_id(app, "size-medium", "中", true, cur_size == "medium", None::<&str>)?;
+                let sz_large = CheckMenuItem::with_id(app, "size-large", "大", true, cur_size == "large", None::<&str>)?;
+                let size_sub = Submenu::with_items(app, "卡片大小", true, &[&sz_small, &sz_medium, &sz_large])?;
+
                 // 勾选项：勾上 = 线常驻不收；不勾 = 只有复制内容时才出现
                 let always = CheckMenuItem::with_id(
                     app,
                     "always",
                     "一直显示",
                     true,
-                    ALWAYS_SHOWN.load(Ordering::Relaxed),
+                    with_settings(|s| s.always),
                     None::<&str>,
                 )?;
-                let always_item = always.clone();
                 let quit = MenuItem::with_id(app, "quit", "退出晾衣架", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&show, &keep_sub, &always, &quit])?;
+                let menu = Menu::with_items(app, &[&show, &settings_item, &keep_sub, &size_sub, &always, &quit])?;
+
+                // 存起来：设置窗口里改了设置之后，notify_settings_changed 要同步托盘菜单的勾
+                let handles = TrayHandles {
+                    always: always.clone(),
+                    keep: vec![k0, k25, k50, k100],
+                    size: vec![sz_small, sz_medium, sz_large],
+                };
+                app.manage(handles);
 
                 let mut builder = TrayIconBuilder::with_id("main")
                     .tooltip("晾衣架")
                     .menu(&menu)
                     .show_menu_on_left_click(true)
-                    .on_menu_event(move |app, event| match event.id.as_ref() {
+                    .on_menu_event(|app, event| match event.id.as_ref() {
                         "quit" => app.exit(0),
-                        "keep0" | "keep25" | "keep50" | "keep100" => {
-                            let (value, idx) = match event.id.as_ref() {
-                                "keep0" => (0u32, 0usize),
-                                "keep25" => (25, 1),
-                                "keep50" => (50, 2),
-                                _ => (100, 3),
-                            };
-                            KEEP_COUNT.store(value, Ordering::Relaxed);
-                            // 四个勾选项互斥，状态由我们自己维护
-                            for (i, item) in keep_items.iter().enumerate() {
-                                let _ = item.set_checked(i == idx);
-                            }
-                            save_settings();
-                            let _ = app.emit("keep-changed", value);
-                        }
-                        "always" => {
-                            // 勾选状态由我们自己维护，避免菜单和前端各记一份、越走越偏
-                            let now = !ALWAYS_SHOWN.load(Ordering::Relaxed);
-                            ALWAYS_SHOWN.store(now, Ordering::Relaxed);
-                            let _ = always_item.set_checked(now);
-                            save_settings();
-                            let _ = app.emit("always-changed", now);
-                        }
                         "show" => {
                             if let Some(w) = app.get_webview_window("line") {
                                 let visible = w.is_visible().unwrap_or(true);
                                 if visible { let _ = w.hide(); } else { let _ = w.show(); }
                             }
+                        }
+                        "settings" => open_settings_window(app),
+                        "keep0" | "keep25" | "keep50" | "keep100" => {
+                            let value = match event.id.as_ref() {
+                                "keep0" => 0u32,
+                                "keep25" => 25,
+                                "keep50" => 50,
+                                _ => 100,
+                            };
+                            set_settings(app, |s| s.keep = value);
+                        }
+                        "always" => {
+                            set_settings(app, |s| s.always = !s.always);
+                        }
+                        "size-small" | "size-medium" | "size-large" => {
+                            let value = match event.id.as_ref() {
+                                "size-small" => "small",
+                                "size-medium" => "medium",
+                                _ => "large",
+                            };
+                            set_settings(app, |s| s.size = value.to_string());
                         }
                         _ => {}
                     });
@@ -424,11 +1015,81 @@ fn main() {
 
             spawn_cursor_watcher(app.handle().clone());
             spawn_clipboard_watcher(app.handle().clone());
+            #[cfg(target_os = "windows")]
+            spawn_hotkey(app.handle().clone());
+
+            // 测试用：带 LIANGYIJIA_OPEN_SETTINGS=1 启动时自动打开设置窗口（截图验收）
+            if std::env::var("LIANGYIJIA_OPEN_SETTINGS").map(|v| v == "1").unwrap_or(false) {
+                open_settings_window(app.handle());
+                // 诊断：设置窗口到底加载的是什么地址；2.5 秒后让页面自己报一下活着没有
+                if let Some(w) = app.get_webview_window("settings") {
+                    log_line(&format!("settings url={:?} visible={:?}", w.url(), w.is_visible()));
+                    let w2 = w.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(2500));
+                        let _ = w2.eval(
+                            "try{window.__TAURI__.core.invoke('js_log',{msg:'settings alive '+location.href+' title='+document.title})}catch(e){window.__TAURI__.core.invoke('js_log',{msg:'settings evAL err '+e})}"
+                        );
+                    });
+                }
+            }
 
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("启动失败：Tauri 运行时出错");
+}
+
+/// 打开设置窗口。窗口在 tauri.conf.json 里预先建好（visible: false），
+/// 这里只负责 show / 聚焦；关闭时 on_window_event 里拦下来改成 hide，不销毁。
+fn open_settings_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// 全局快捷键：Ctrl+Alt+T 显示 / 隐藏线（macOS 版默认是 ⌃⌥T）。
+/// Win32 RegisterHotKey 注册在一条独立线程的 message loop 上，不需要管理员权限、
+/// 也不需要辅助功能授权。
+#[cfg(target_os = "windows")]
+fn spawn_hotkey(app: tauri::AppHandle) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+    std::thread::spawn(move || unsafe {
+        // MOD_ALT(0x0001) | MOD_CONTROL(0x0002) + 'T'(0x54)
+        if RegisterHotKey(std::ptr::null_mut(), 1, 0x0001 | 0x0002, 0x54) == 0 {
+            log_line("hotkey: RegisterHotKey failed (Ctrl+Alt+T already taken?)");
+            return;
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_HOTKEY {
+                let _ = app.emit_to("line", "toggle-line", ());
+            }
+        }
+    });
+}
+
+/// user32.MessageBeep：系统提示音。windows-sys 这个版本没导出它，直接声明一下
+/// （user32 本来就被其它 Win32 调用链着，不需要额外加依赖）。
+#[cfg(target_os = "windows")]
+extern "system" {
+    fn MessageBeep(u_type: u32) -> i32;
+}
+
+/// 挂上新内容时响一下。设置里「挂上新内容时播放提示音」关掉就不响。
+fn hang_sound() {
+    if !with_settings(|s| s.sound) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    unsafe {
+        // MB_ICONASTERISK：系统「星号」提示音，比默认蜂鸣声柔和
+        MessageBeep(0x0000_0040);
+    }
 }
 
 /// 光标线程：每 45ms 取一次系统光标位置，换算成窗口内 CSS 坐标后与卡片矩形比对，
@@ -584,6 +1245,7 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle) {
                             serde_json::json!({ "kind": "text", "text": text })
                         };
                         let _ = app.emit("clip", payload);
+                        hang_sound();
                     }
                     continue;
                 }
@@ -604,6 +1266,7 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle) {
                             "h": img.height,
                         });
                         let _ = app.emit("clip", payload);
+                        hang_sound();
                     }
                 }
             }
