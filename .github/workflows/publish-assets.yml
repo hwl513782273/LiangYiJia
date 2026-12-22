@@ -12,20 +12,35 @@ permissions:
   contents: write
 
 jobs:
-  upload:
+  publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: release-assets
-      - name: Upload release assets
+      - name: Reassemble release files from chunks
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, hashlib
+          m = json.load(open('manifest.json'))
+          os.makedirs('dist', exist_ok=True)
+          for name, info in m['files'].items():
+              out = bytearray()
+              for c in info['chunks']:
+                  with open(os.path.join('chunks', c), 'rb') as f:
+                      out += f.read()
+              assert len(out) == info['size'], (name, len(out), info['size'])
+              assert hashlib.sha256(out).hexdigest() == info['sha256'], name
+              with open(os.path.join('dist', name), 'wb') as f:
+                  f.write(out)
+              print('ok', name, info['size'], info['sha256'][:12])
+          PY
+          ls -l dist
+      - name: Upload assets to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
-          ls -l dist/
-          gh release upload "$TAG" \
-            dist/12-LiangYiJia-*.dmg \
-            dist/LiangYiJia-1.2.0-win-arm64.zip \
-            dist/LiangYiJia-1.2.0-win-x64.zip \
-            --clobber --repo "${{ github.repository }}"
+          set -euo pipefail
+          gh release upload "$TAG" dist/*.dmg dist/*.zip --clobber --repo "${{ github.repository }}"
