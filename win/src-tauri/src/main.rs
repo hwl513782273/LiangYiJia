@@ -56,6 +56,7 @@ struct Channel {
 
 fn yes() -> bool { true }
 fn default_size() -> String { "medium".into() }
+fn default_peek() -> u32 { 3 }
 
 /// 内置下载通道：顺序即优先级。默认顺序和设置窗口里那四条一致：
 /// ghfast.top → gh-proxy.com → ghproxy.net → GitHub 直连。
@@ -85,6 +86,9 @@ struct Settings {
     /// 开机自启（写 HKCU Run 项）
     #[serde(default)]
     autostart: bool,
+    /// 没开「一直显示」时，复制内容后线出现几秒（1～5，默认 3）。
+    #[serde(default = "default_peek")]
+    peek: u32,
     #[serde(default = "default_channels")]
     channels: Vec<Channel>,
 }
@@ -97,6 +101,7 @@ impl Default for Settings {
             size: default_size(),
             sound: true,
             autostart: false,
+            peek: default_peek(),
             channels: default_channels(),
         }
     }
@@ -157,6 +162,9 @@ fn load_settings() {
     if !["small", "medium", "large"].contains(&s.size.as_str()) {
         s.size = default_size();
     }
+    if !(1..=5).contains(&s.peek) {
+        s.peek = default_peek();
+    }
     *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
 }
 
@@ -187,6 +195,9 @@ fn notify_settings_changed(app: &tauri::AppHandle, before: &Settings, after: &Se
     }
     if before.size != after.size {
         let _ = app.emit_to("line", "size-changed", after.size.clone());
+    }
+    if before.peek != after.peek {
+        let _ = app.emit_to("line", "peek-changed", after.peek);
     }
     // 两个窗口都发一份完整设置：settings 窗口用来同步托盘那边的改动
     let _ = app.emit_to("line", "settings-changed", after.clone());
@@ -224,6 +235,9 @@ fn apply_settings_patch(s: &mut Settings, patch: &serde_json::Value) {
     }
     if let Some(v) = patch.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
+    }
+    if let Some(v) = patch.get("peek").and_then(|v| v.as_u64()) {
+        s.peek = v.clamp(1, 5) as u32;
     }
     if let Some(v) = patch.get("channels") {
         if let Ok(list) = serde_json::from_value::<Vec<Channel>>(v.clone()) {
@@ -461,6 +475,12 @@ fn always_mode() -> bool {
 #[tauri::command]
 fn size_mode() -> String {
     with_settings(|s| s.size.clone())
+}
+
+/// 前端启动时问一次「复制后显示几秒」（1～5，默认 3）。
+#[tauri::command]
+fn peek_mode() -> u32 {
+    with_settings(|s| s.peek)
 }
 
 /// 设置窗口读全量设置。
@@ -853,6 +873,7 @@ fn main() {
             keep_mode,
             always_mode,
             size_mode,
+            peek_mode,
             demo_mode,
             quit_app,
             get_settings,

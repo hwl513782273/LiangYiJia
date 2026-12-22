@@ -272,3 +272,31 @@ HOVER_DEMO=1 ./build/晾衣架.app/Contents/MacOS/Tendedero
 
 源码沿用原项目的 MIT 许可（见 `LICENSE`）。
 名称「晾衣架」与 `scripts/make-icon.swift` 生成的图标为本改版自备，不属于原项目。
+
+## 1.2.0（2026-12-22）
+
+### 设置窗口（新增）
+
+菜单栏最下面多了「设置…」（和「检查更新…」），打开一个 SwiftUI 设置窗口（`SettingsView.swift` + `AppDelegate.showSettings`）：
+
+- 更新：当前版本、检查更新、发现新版本后的说明 + 「下载并安装」+ 进度条
+- 下载通道（顺序即优先级）：可上下调、启停、添加自定义镜像（名称 + 前缀）、删除自定义；
+  内置通道只能停用不能删；至少保留一个启用
+
+### 内置更新源 + 下载通道
+
+- 更新源固定 `github.com/hwl513782273/LiangYiJia`（GitHub Releases 最新版，点链接可打开仓库 releases 页）。
+  当前版本 vs 最新 tag 按数字段比较（1.10 > 1.9）。
+- 下载通道默认（和 Windows 版一致）：`ghfast.top` → `gh-proxy.com` → `ghproxy.net` → `GitHub 直连`。
+  某个通道报错 / 卡住超过 12 秒（`timeoutIntervalForRequest = 12`）/ 下回来的字节数不对 → 自动换下一个。
+- 进度文字显示 **百分比 · 速度 · 已下/总量**（如 `正在通过 GitHub 直连 下载… 97% · 26 KB/s · 1.41 / 1.46 MB`）。
+- 下载完成后：写一个 shell 脚本 → 等本进程退出 → `hdiutil` 挂载 dmg → 替换 `.app` → 重新打开。
+  （菜单栏原来的「检查更新…」以前打开 tendedero.app 网站，现在是走自己的 GitHub 更新源。）
+
+### 复制后显示多久（菜单：1～5 秒）
+
+- 菜单栏「一直显示」下面多了「复制后显示多久」子菜单：1 秒 / 2 秒 / 3 秒 / 4 秒 / 5 秒（默认 3 秒）。
+- 生效：没开「一直显示」时，复制新内容线出现的时间 = 这个秒数（原来写死 `reveal(peekFor: 2.5)` + 0.5 收回）。
+  实际 peek = 秒数 − retractDelay(0.5)。
+- **不在设置窗口里**（按用户要求放在菜单里，和「大小」「快捷键」同级）。
+- 对应 Windows 版的 `settings.json` 里的 `peek`，默认 3，取值 1～5。

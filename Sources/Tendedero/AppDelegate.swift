@@ -22,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotKey: HotKey?
     private var cancellables = Set<AnyCancellable>()
     private var mouseTimer: Timer?
+    /// 设置窗口与它的数据源（1.2.0：显示秒数 / 更新 / 下载通道）。
+    private var settingsWindow: NSWindow?
+    private var settingsModel: SettingsModel?
 
     /// Whether the panel is ordered in. It can be in and still tucked away
     /// above the top edge, like an auto-hiding Dock.
@@ -195,6 +198,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.refresh()
             }
         }
+
+        // 验收/调试用：LIANGYIJIA_OPEN_SETTINGS=1 启动就打开设置窗口；
+        // 带 LIANGYIJIA_AUTO_CHECK=1 时顺便跑一次检查更新（更新源可用 LIANGYIJIA_UPDATE_API 覆盖）。
+        let env = ProcessInfo.processInfo.environment
+        if env["LIANGYIJIA_OPEN_SETTINGS"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.showSettings(checkNow: env["LIANGYIJIA_AUTO_CHECK"] == "1")
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -339,7 +351,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Self.alwaysShown {
             reveal()
         } else if Self.peeksAtNew {
-            reveal(peekFor: 2.5)
+            // 复制后出现几秒（设置窗口里可调 1～5，默认 3）。
+            // 收回还要再等 retractDelay，所以 peek 先扣掉那 0.5 秒。
+            let total = TimeInterval(UpdateSettings.peekSeconds)
+            reveal(peekFor: max(0, total - Self.retractDelay))
         }
     }
 
@@ -1149,6 +1164,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alwaysItem.toolTip = L("The line stays on screen and never tucks away")
         menu.addItem(alwaysItem)
 
+        // 复制后显示多久（1～5 秒）：没开「一直显示」时，新内容出现后停留几秒再收回。
+        // 放在菜单里（跟「大小」「快捷键」同级），不放进设置窗口。
+        let showForItem = NSMenuItem(title: L("Show for"), action: nil, keyEquivalent: "")
+        let showForMenu = NSMenu()
+        for n in 1...5 {
+            let item = ClosureMenuItem(String(format: L("%d seconds"), n)) {
+                UpdateSettings.peekSeconds = n
+            }
+            item.state = UpdateSettings.peekSeconds == n ? .on : .off
+            showForMenu.addItem(item)
+        }
+        showForItem.submenu = showForMenu
+        menu.addItem(showForItem)
+
         // 显示在哪块屏。只有一块屏的时候不显示这一项——没有可选的东西，
         // 多一层子菜单只是噪音。
         if NSScreen.screens.count > 1 || ScreenChoice.isPinned {
@@ -1313,11 +1342,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = AppDelegate.opensAtLogin ? .on : .off
         menu.addItem(login)
 
-        // The app never connects to anything, so it cannot tell when a new
-        // version is out. The website can: it is opened with this version
-        // and language, and says whether there is a newer one.
-        menu.addItem(ClosureMenuItem(L("Check for Updates…")) {
-            NSWorkspace.shared.open(AppDelegate.updatesURL)
+        // 内置更新（1.2.0）：更新源固定指向我们自己的仓库；检查更新、下载通道都在设置窗口里。
+        menu.addItem(ClosureMenuItem(L("Settings…")) { [weak self] in
+            self?.showSettings()
+        })
+        menu.addItem(ClosureMenuItem(L("Check for Updates…")) { [weak self] in
+            self?.showSettings(checkNow: true)
         })
 
         menu.addItem(.separator())
@@ -1326,17 +1356,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         })
     }
 
-    /// tendedero.app with the running version, and the menus' language when
-    /// the website has it too, so the page answers in the same words.
-    private static var updatesURL: URL {
-        var components = URLComponents(string: "https://tendedero.app/")!
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        var query = [URLQueryItem(name: "update", value: version)]
-        if let language = Bundle.main.preferredLocalizations.first, ["en", "es", "gl", "fr", "pt-BR", "ja", "ko", "zh-Hans"].contains(language) {
-            query.append(URLQueryItem(name: "lang", value: language))
+    /// 打开设置窗口（显示秒数 / 更新 / 下载通道）。`checkNow` 时顺便跑一次「检查更新」。
+    /// 调用时机：菜单栏「设置…」「检查更新…」，以及调试环境变量 LIANGYIJIA_OPEN_SETTINGS。
+    func showSettings(checkNow: Bool = false) {
+        if settingsWindow == nil {
+            let model = SettingsModel()
+            settingsModel = model
+            let host = NSHostingView(rootView: SettingsView(model: model))
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
+                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                               backing: .buffered, defer: false)
+            win.title = L("Settings")
+            win.isReleasedWhenClosed = false
+            win.contentView = host
+            // 居中到主屏的可见区域：win.center() 在多屏时会跑到副屏上，实测窗口一半在屏幕外
+            if let vf = NSScreen.screens.first?.visibleFrame {   // 固定主屏：NSScreen.main 会跟着键盘焦点漂到副屏
+                win.setFrame(NSRect(x: vf.midX - 380, y: vf.midY - 260, width: 760, height: 520), display: false)
+            }
+            if ProcessInfo.processInfo.environment["LIANGYIJIA_SETTINGS_DEBUG"] == "1" {
+                var dbg = ""
+                for s in NSScreen.screens { dbg += "screen \(s.frame) vis \(s.visibleFrame)\n" }
+                dbg += "frame \(win.frame)\n"
+                try? dbg.write(toFile: "/tmp/liangyijia-settings-debug.txt", atomically: true, encoding: .utf8)
+            }
+            settingsWindow = win
         }
-        components.queryItems = query
-        return components.url!
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+        // 显示之后再校正一次位置：makeKeyAndOrderFront 可能触发系统的窗口级联 / 约束，把窗口挪走
+        if let w = settingsWindow, let vf = NSScreen.screens.first?.visibleFrame {
+            w.setFrame(NSRect(x: vf.midX - 380, y: vf.midY - 260, width: 760, height: 520), display: false)
+        }
+        if checkNow { settingsModel?.updater.check() }
     }
 
     private static func toggleLaunchAtLogin() {

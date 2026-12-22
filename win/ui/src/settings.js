@@ -8,6 +8,7 @@ const $ = (id) => document.getElementById(id);
 let S = null;        // 当前设置（和 Rust 侧 settings.json 一致）
 let INFO = null;     // { version, arch, repo }
 let dlRunning = false;
+let dlSample = { got: 0, at: 0 };   // 上一次进度采样：算下载速度用
 
 function toast(msg) {
   const el = $('toast');
@@ -39,6 +40,9 @@ function render() {
   $('set-always').checked = !!S.always;
   $('set-sound').checked = !!S.sound;
   $('set-autostart').checked = !!S.autostart;
+  for (const b of $('seg-peek').children) {
+    b.classList.toggle('on', Number(b.dataset.v) === Number(S.peek || 3));
+  }
   for (const b of $('seg-keep').children) {
     b.classList.toggle('on', Number(b.dataset.v) === Number(S.keep));
   }
@@ -106,6 +110,10 @@ $('set-always').onchange = (e) => patch({ always: e.target.checked });
 $('set-sound').onchange = (e) => patch({ sound: e.target.checked });
 $('set-autostart').onchange = (e) => patch({ autostart: e.target.checked });
 
+$('seg-peek').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (b) patch({ peek: Number(b.dataset.v) });
+};
 $('seg-keep').onclick = (e) => {
   const b = e.target.closest('button');
   if (b) patch({ keep: Number(b.dataset.v) });
@@ -193,14 +201,23 @@ $('btn-install').onclick = async () => {
 listen('update-progress', (e) => {
   const p = e.payload || {};
   if (p.stage === 'channel') {
+    dlSample = { got: 0, at: 0 };
     $('dl-state').textContent = `正在通过 ${p.name} 下载…`;
   } else if (p.stage === 'downloading') {
     const total = p.total || 0;
     const got = p.got || 0;
+    const now = performance.now();
+    let speed = '';
+    if (dlSample.at && now > dlSample.at && got >= dlSample.got) {
+      const bps = (got - dlSample.got) / ((now - dlSample.at) / 1000);
+      if (bps >= 1048576) speed = ` · ${(bps / 1048576).toFixed(2)} MB/s`;
+      else if (bps >= 1024) speed = ` · ${Math.round(bps / 1024)} KB/s`;
+      else speed = ` · ${Math.round(bps)} B/s`;
+    }
+    dlSample = { got, at: now };
+    const pct = total > 0 ? Math.round((got / total) * 100) + '%' : '';
     if (total > 0) $('dl-bar').style.width = `${Math.min(100, Math.round((got / total) * 100))}%`;
-    $('dl-state').textContent = total > 0
-      ? `正在通过 ${p.name} 下载… ${(got / 1048576).toFixed(2)} / ${(total / 1048576).toFixed(2)} MB`
-      : `正在通过 ${p.name} 下载… ${(got / 1048576).toFixed(2)} MB`;
+    $('dl-state').textContent = `正在通过 ${p.name} 下载… ${pct}${speed} · ${(got / 1048576).toFixed(2)} / ${(total / 1048576).toFixed(2)} MB`;
   } else if (p.stage === 'channel-failed') {
     $('dl-state').textContent = `${p.name} 失败（${p.error}），换下一个通道…`;
   } else if (p.stage === 'downloaded') {

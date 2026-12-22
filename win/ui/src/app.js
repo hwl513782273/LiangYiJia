@@ -27,7 +27,7 @@ let revealTarget = 1;
 let alwaysShown = false;
 let lastActive = performance.now();
 let lastCursor = { x: -1, y: -1 };   // 最后一次已知的指针位置（窗口内 CSS 坐标）
-const HIDE_AFTER = 3200;   // 毫秒：最后一次交互后多久收回
+let hideAfterMs = 3000;    // 毫秒：最后一次交互后多久收回（设置里可调 1～5 秒，默认 3）
 
 // 顶部唤醒条带：和 macOS 版同一个规矩 —— 屏幕顶部中间三分之一、很薄的一条。
 // 之前用的是「带子高度 + 24」（≈234px、整屏宽），指针只要划过上半屏就会把线叫出来，
@@ -211,7 +211,7 @@ function frame(now) {
   }
 
   // 只有复制时显示：hover 或最近有过交互就不收
-  if (!alwaysShown && revealTarget === 1 && hoverId == null && performance.now() - lastActive > HIDE_AFTER) {
+  if (!alwaysShown && revealTarget === 1 && hoverId == null && performance.now() - lastActive > hideAfterMs) {
     revealTarget = 0;
     if (isNative) tauriInvoke('js_log', { msg: `hide: idle=${Math.round(performance.now() - lastActive)}ms` }).catch(() => {});
   }
@@ -456,6 +456,12 @@ if (isNative) {
     else lastActive = 0;
   });
 
+  // 复制后显示几秒（1～5）：设置里改了之后立刻生效
+  listen('peek-changed', (e) => {
+    const s = Number(e.payload) || 3;
+    hideAfterMs = Math.max(1, Math.min(5, s)) * 1000;
+  });
+
   // 卡片尺寸（小 / 中 / 大）：托盘或设置窗口里改了以后通知这边重算版式
   listen('size-changed', (e) => {
     const s = String(e.payload || '');
@@ -582,6 +588,8 @@ if (settle > 0) line.advance(settle);
 // 原生模式：读一次「一直显示」状态决定初始是否放下线。
 // 默认关闭 = 只有复制的时候才显示，启动时线是收着的（和 macOS 版一致）。
 if (isNative) {
+  // 复制后显示几秒（1～5）
+  hideAfterMs = Math.max(1, Math.min(5, Number(await tauriInvoke('peek_mode').catch(() => 3)) || 3)) * 1000;
   // 卡片尺寸必须先读到：applyKeep 里的 resize 会按当前 size 重算版式
   const sz = await tauriInvoke('size_mode').catch(() => 'medium');
   if (['small', 'medium', 'large'].includes(sz)) line.size = sz;
